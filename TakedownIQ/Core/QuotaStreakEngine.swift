@@ -2,7 +2,6 @@ import Foundation
 
 struct QuotaEngine {
     static let shared = QuotaEngine()
-    private let freeDailyBreakdowns = 1
     private let proDailyBreakdowns = 30
     private let freeDailyChats = 5
 
@@ -20,14 +19,13 @@ struct QuotaEngine {
         UserDefaults.standard.set(dict, forKey: key)
     }
 
-    func breakdownsUsedToday(isPro: Bool) -> Int {
-        _ = isPro
-        return count(forKey: "quota.breakdown")
+    func breakdownsUsedToday() -> Int {
+        count(forKey: "quota.breakdown")
     }
 
+    /// AI 影片拆解属于 Pro 能力；免费用户看示例拆解。Pro 每天软上限 30 次，防刷。
     func canRunBreakdown(isPro: Bool) -> Bool {
-        let limit = isPro ? proDailyBreakdowns : freeDailyBreakdowns
-        return count(forKey: "quota.breakdown") < limit
+        isPro && count(forKey: "quota.breakdown") < proDailyBreakdowns
     }
 
     func recordBreakdownRun() {

@@ -2,6 +2,7 @@ import SwiftUI
 import SwiftData
 
 struct PlanView: View {
+    var embedded: Bool = false
     @Environment(\.modelContext) private var modelContext
     @Query private var profiles: [UserProfile]
     @Query private var allDrills: [DrillItem]
@@ -17,27 +18,33 @@ struct PlanView: View {
     static var today: Date { Calendar.current.startOfDay(for: .now) }
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                Color.matBG.ignoresSafeArea()
-                ScrollView(showsIndicators: false) {
-                    VStack(spacing: 14) {
-                        progressCard
-                        ForEach(pending.sorted { $0.order < $1.order }) { drill in
-                            drillCard(drill)
-                        }
-                        if !completed.isEmpty {
-                            completedSection
-                        }
-                        tomorrowPreview
-                    }
-                    .padding(16)
-                }
-            }
-            .navigationTitle("Plan")
-            .onDisappear { timer?.invalidate() }
-            .alert("Drill complete — streak +1", isPresented: $burst) {}
+        if embedded {
+            content
+        } else {
+            NavigationStack { content }
         }
+    }
+
+    private var content: some View {
+        ZStack {
+            Color.matBG.ignoresSafeArea()
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 14) {
+                    progressCard
+                    ForEach(pending.sorted { $0.order < $1.order }) { drill in
+                        drillCard(drill)
+                    }
+                    if !completed.isEmpty {
+                        completedSection
+                    }
+                    tomorrowPreview
+                }
+                .padding(16)
+            }
+        }
+        .navigationTitle("Plan")
+        .onDisappear { timer?.invalidate() }
+        .alert("Drill complete — streak +1", isPresented: $burst) {}
     }
 
     private var progressCard: some View {
@@ -170,6 +177,7 @@ struct PlanView: View {
         }
         try? modelContext.save()
         burst = true
+        ReviewPrompter.recordPositiveAction()
     }
 
     private func timeString(_ s: Int) -> String {

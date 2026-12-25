@@ -14,6 +14,17 @@ struct FilmCaptureView: View {
     @State private var identity: String = ""
     @State private var showCamera = false
     @State private var cameraError: String?
+    @State private var showAIConsent = false
+    @State private var showPaywall = false
+    @State private var lastURL: URL?
+    @State private var pendingAction: PendingAction?
+    @State private var aiConsentMode: AIFilmConsentView.Mode = .request
+
+    private enum PendingAction: Equatable {
+        case camera
+        case library
+        case video(URL)
+    }
 
     let identities = ["Close-up (near camera)", "I'm in red", "I'm in blue", "Solo drill on mirror"]
 
@@ -32,10 +43,13 @@ struct FilmCaptureView: View {
                 VStack(spacing: 16) {
                     if filmVM.isProcessing {
                         processingCard
+                    } else if !purchaseManager.isPro {
+                        proGate
                     } else {
                         pickerSection
                         identitySection
                         coachingBanner
+                        privacyNote
                     }
                     if let error = filmVM.errorText {
                         errorCard(error)
@@ -70,6 +84,18 @@ struct FilmCaptureView: View {
                 }
                 .ignoresSafeArea()
             }
+            .sheet(isPresented: $showAIConsent) {
+                AIFilmConsentView(mode: aiConsentMode) {
+                    schedulePendingAction()
+                }
+            }
+            .sheet(isPresented: $showPaywall) {
+                PaywallView()
+            }
+            .task {
+                // 进页面先对齐一次购买状态：从别的设备购买 / 延后批准的交易可能刚生效。
+                await purchaseManager.refreshIfStale()
+            }
         }
     }
 
@@ -78,14 +104,16 @@ struct FilmCaptureView: View {
     private var pickerSection: some View {
         VStack(spacing: 12) {
             Button {
-                showCamera = true
+                begin(.camera)
             } label: {
                 Label("FILM A MATCH", systemImage: "camera.fill")
             }
             .buttonStyle(VoltButtonStyle())
             .accessibilityHint("Opens the camera. Phone low, landscape, whole body in frame.")
 
-            PhotosPicker(selection: $pickedItem, matching: .videos) {
+            Button {
+                begin(.library)
+            } label: {
                 Label("CHOOSE FROM LIBRARY", systemImage: "photo.stack.fill")
                     .font(.system(.headline, weight: .heavy).uppercaseSmallCaps())
                     .frame(maxWidth: .infinity, minHeight: 52)
@@ -93,6 +121,24 @@ struct FilmCaptureView: View {
             }
             .foregroundStyle(Color.volt)
         }
+    }
+
+    private var privacyNote: some View {
+        Button {
+            pendingAction = nil
+            presentConsent()
+        } label: {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "info.circle")
+                Text("Coach TD's film breakdown uses Zhipu AI / Z.ai. You approve what is sent before any frame leaves this device.")
+                    .multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .buttonStyle(.plain)
     }
 
     private var identitySection: some View {
@@ -118,6 +164,9 @@ struct FilmCaptureView: View {
                     .foregroundStyle(.primary)
                 }
             }
+            Text("This note is sent with your film frames to the AI service.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
         }
     }
 
@@ -150,27 +199,157 @@ struct FilmCaptureView: View {
     }
 
     private func errorCard(_ text: String) -> some View {
-        VStack(spacing: 8) {
-            if text == "quota" {
-                Text("That's your free breakdown for today.")
-                    .font(.headline)
-                Text("Come back tomorrow or go Pro for unlimited film study.")
-                    .font(.subheadline)
+        VStack(spacing: 10) {
+            Label(text, systemImage: "exclamationmark.triangle.fill")
+                .font(.subheadline)
+                .foregroundStyle(Color.matChance)
+                .multilineTextAlignment(.leading)
+            HStack(spacing: 12) {
+                if let lastURL {
+                    Button("RETRY") {
+                        filmVM.errorText = nil
+                        handleVideoApproved(lastURL)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.volt)
+                }
+                // 已付费用户只给"恢复购买"，永不出现购买字样（1.0.3 的致命体验问题）。
+                if filmVM.needsRestore || !purchaseManager.isPro {
+                    Button("RESTORE PURCHASES") {
+                        filmVM.errorText = nil
+                        Task {
+                            await purchaseManager.restorePurchases()
+                            if purchaseManager.isPro { filmVM.needsRestore = false }
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.volt)
+                }
+                if filmVM.needsUpgrade && !purchaseManager.isPro {
+                    Button("UNLOCK THE SEASON") {
+                        filmVM.errorText = nil
+                        showPaywall = true
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.volt)
+                    .foregroundStyle(.black)
+                }
+            }
+            if let message = purchaseManager.restoreMessage, filmVM.needsRestore {
+                Text(message)
+                    .font(.caption2)
                     .foregroundStyle(.secondary)
-                Button("GO PRO") { dismiss() }
-                    .buttonStyle(VoltButtonStyle())
-            } else {
-                Label(text, systemImage: "exclamationmark.triangle.fill")
-                    .font(.subheadline)
-                    .foregroundStyle(Color.matChance)
-                    .multilineTextAlignment(.leading)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .matCard()
     }
 
+    private func begin(_ action: PendingAction) {
+        guard canUseAI else {
+            showPaywall = true
+            return
+        }
+        filmVM.errorText = nil
+        filmVM.needsUpgrade = false
+        if AIConsent.isGranted {
+            perform(action)
+        } else {
+            pendingAction = action
+            presentConsent()
+        }
+    }
+
+    private var canUseAI: Bool {
+        purchaseManager.isPro
+    }
+
+    private var proGate: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("AI film breakdown is part of Pro", systemImage: "lock.fill")
+                .font(.headline)
+                .foregroundStyle(Color.volt)
+            Text("Season Pass covers one 90-day season, no auto-renewal. Already bought it? Restore below — you won't be charged again.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            Button {
+                showPaywall = true
+            } label: {
+                Text("SEE PLANS")
+            }
+            .buttonStyle(VoltButtonStyle())
+
+            Button {
+                Task { await purchaseManager.restorePurchases() }
+            } label: {
+                Text("ALREADY BOUGHT? RESTORE PURCHASES")
+                    .font(.system(.subheadline, weight: .heavy))
+                    .foregroundStyle(Color.volt)
+                    .frame(maxWidth: .infinity, minHeight: 48)
+                    .background(Color.matSurface, in: RoundedRectangle(cornerRadius: 16))
+            }
+
+            if let message = purchaseManager.restoreMessage {
+                Text(message)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .matCard()
+    }
+
+    private func presentConsent() {
+        aiConsentMode = AIConsent.isGranted ? .info : .request
+        showAIConsent = true
+    }
+
+    private func schedulePendingAction() {
+        guard let action = pendingAction else { return }
+        pendingAction = nil
+        // 等同意页真正 dismiss 后再弹出相机/相册，避免两个 presentation 冲突。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+            perform(action)
+        }
+    }
+
+    private func perform(_ action: PendingAction) {
+        switch action {
+        case .camera:
+            showCamera = true
+        case .library:
+            showPicker = true
+        case .video(let url):
+            handleVideoApproved(url)
+        }
+    }
+
     private func handleVideo(url: URL) {
-        guard let profile = profiles.first else { return }
+        guard AIConsent.isGranted else {
+            pendingAction = .video(url)
+            presentConsent()
+            return
+        }
+        handleVideoApproved(url)
+    }
+
+    private func handleVideoApproved(_ url: URL) {
+        guard canUseAI else {
+            showPaywall = true
+            return
+        }
+        // 不能静默 return：没有资料时用户点了会以为"按钮坏了"。
+        let profile: UserProfile
+        if let existing = profiles.first {
+            profile = existing
+        } else {
+            let created = UserProfile()
+            created.onboarded = true
+            modelContext.insert(created)
+            try? modelContext.save()
+            profile = created
+        }
+        lastURL = url
         filmVM.processVideo(
             url: url,
             identityContext: identity,

@@ -3,6 +3,7 @@ import SwiftData
 import Charts
 
 struct WeightView: View {
+    var embedded: Bool = false
     @Environment(\.modelContext) private var modelContext
     @Query private var profiles: [UserProfile]
     @Query(sort: \WeighIn.date) private var weighIns: [WeighIn]
@@ -12,33 +13,43 @@ struct WeightView: View {
     @State private var showHealthKitInfo = false
     @StateObject private var healthKit = HealthKitWeightService.shared
     @State private var latestAdvice = SafeCutEngine.evaluate(history: [], targetLB: 0)
+    @State private var hydrationChecks = [true, true, true]
+    @State private var lastHydrationCheck: Date?
 
     private var profile: UserProfile { profiles.first ?? UserProfile() }
     private var usesMetric: Bool { profile.usesMetric }
 
+    private let weightClasses: [Int] = [106, 113, 120, 126, 132, 138, 144, 150, 157, 165, 175, 190, 215, 285]
+
     var body: some View {
-        NavigationStack {
-            ZStack {
-                Color.matBG.ignoresSafeArea()
-                ScrollView(showsIndicators: false) {
-                    VStack(spacing: 14) {
-                        verdictCard
-                        weighInEntry
-                        curveChart
-                        targetCard
-                        healthKitSection
-                        weeklyReportCard
-                        disclaimerFooter
-                    }
-                    .padding(16)
-                }
-            }
-            .navigationTitle("Safe Cut")
-            .sheet(isPresented: $showHydration) { hydrationSheet }
-            .sheet(isPresented: $showHealthKitInfo) { HealthKitInfoView() }
-            .sheet(isPresented: $showReport) { reportSheet }
-            .onAppear { refreshAdvice() }
+        if embedded {
+            content
+        } else {
+            NavigationStack { content }
         }
+    }
+
+    private var content: some View {
+        ZStack {
+            Color.matBG.ignoresSafeArea()
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 14) {
+                    verdictCard
+                    targetCard
+                    weighInEntry
+                    curveChart
+                    healthKitSection
+                    weeklyReportCard
+                    disclaimerFooter
+                }
+                .padding(16)
+            }
+        }
+        .navigationTitle("Safe Cut")
+        .sheet(isPresented: $showHydration) { hydrationSheet }
+        .sheet(isPresented: $showHealthKitInfo) { HealthKitInfoView() }
+        .sheet(isPresented: $showReport) { reportSheet }
+        .onAppear { refreshAdvice() }
     }
 
     private var verdictCard: some View {
@@ -56,9 +67,18 @@ struct WeightView: View {
             Text(latestAdvice.detail)
                 .font(.subheadline)
             if latestAdvice.verdict == .slowDown || latestAdvice.verdict == .stop {
-                Button("Complete hydration check") { showHydration = true }
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(Color.volt)
+                Button {
+                    showHydration = true
+                } label: {
+                    Text("Complete hydration check")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(Color.volt)
+                }
+            }
+            if let lastHydrationCheck {
+                Text("Last hydration check: \(lastHydrationCheck.formatted(date: .abbreviated, time: .shortened))")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -67,6 +87,51 @@ struct WeightView: View {
             RoundedRectangle(cornerRadius: 20)
                 .strokeBorder(color.opacity(0.5), lineWidth: latestAdvice.verdict == .stop ? 2 : 1)
         )
+    }
+
+    private var targetCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("TARGET WEIGHT CLASS")
+                    .font(.caption2.bold())
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("We coach the cut, not the crash.")
+                    .font(.caption.italic())
+                    .foregroundStyle(Color.volt)
+            }
+            Menu {
+                Button("Not set") {
+                    profile.weightClassLB = 0
+                    try? modelContext.save()
+                    refreshAdvice()
+                }
+                ForEach(weightClasses, id: \.self) { weight in
+                    Button(classLabel(weight)) {
+                        profile.weightClassLB = Double(weight)
+                        try? modelContext.save()
+                        refreshAdvice()
+                    }
+                }
+            } label: {
+                HStack {
+                    Text(profile.weightClassLB > 0 ? classLabel(Int(profile.weightClassLB)) : "Choose your class")
+                        .font(.title3.weight(.heavy))
+                        .foregroundStyle(profile.weightClassLB > 0 ? Color.primary : Color.volt)
+                    Spacer()
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(12)
+                .background(Color.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 12))
+            }
+            Text("Pick the class you're cutting to. Safe Cut keeps you at or under 1% body weight per week.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .matCard()
     }
 
     private var weighInEntry: some View {
@@ -88,17 +153,15 @@ struct WeightView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(.volt)
                 .foregroundStyle(.black)
+                .disabled(Double(weightInput) == nil)
                 if healthKit.isAvailable {
                     Button {
                         Task {
-                            if await healthKit.latestWeight() != nil {
-                                if let w = await healthKit.latestWeight() {
-                                    weightInput = String(format: "%.1f", converted(w))
-                                }
-                            } else if await healthKit.requestAuthorization() {
-                                if let w = await healthKit.latestWeight() {
-                                    weightInput = String(format: "%.1f", converted(w))
-                                }
+                            if await healthKit.latestWeight() == nil {
+                                _ = await healthKit.requestAuthorization()
+                            }
+                            if let w = await healthKit.latestWeight() {
+                                weightInput = String(format: "%.1f", converted(w))
                             }
                         }
                     } label: {
@@ -108,6 +171,11 @@ struct WeightView: View {
                     .buttonStyle(.bordered)
                     .accessibilityLabel("Pull latest weight from HealthKit")
                 }
+            }
+            if let last = weighIns.last {
+                Text("Last logged: \(String(format: "%.1f", converted(last.weightLB))) \(unitLabel) · \(last.date.formatted(date: .abbreviated, time: .shortened))")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
         }
         .matCard()
@@ -129,6 +197,16 @@ struct WeightView: View {
                             .foregroundStyle(Color.volt)
                             .symbol(Circle())
                     }
+                    if profile.weightClassLB > 0 {
+                        RuleMark(y: .value("Target", converted(profile.weightClassLB)))
+                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [5, 4]))
+                            .foregroundStyle(Color.matSuccess)
+                            .annotation(position: .top, alignment: .leading) {
+                                Text("target")
+                                    .font(.caption2)
+                                    .foregroundStyle(Color.matSuccess)
+                            }
+                    }
                 }
                 .chartYScale(domain: yDomain)
                 .frame(height: 180)
@@ -137,45 +215,18 @@ struct WeightView: View {
         .matCard()
     }
 
-    private var targetCard: some View {
+    private var healthKitSection: some View {
         HStack {
+            Image(systemName: "heart.circle.fill").foregroundStyle(.red).font(.title2)
             VStack(alignment: .leading, spacing: 2) {
-                Text("TARGET CLASS")
-                    .font(.caption2.bold())
-                    .foregroundStyle(.secondary)
-                Text(profile.weightClassLB > 0 ? "\(Int(converted(profile.weightClassLB))) \(unitLabel)" : "Not set")
-                    .font(.headline)
+                Text("HealthKit Integration").font(.headline)
+                Text("Read your weight from Apple Health (read-only)").font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
-            Text("We coach the cut, not the crash.")
-                .font(.caption.italic())
-                .foregroundStyle(Color.volt)
-        }
-        .matCard()
-    }
-
-    private var healthKitSection: some View {
-        Section {
-            HStack {
-                Image(systemName: "heart.circle.fill").foregroundStyle(.red).font(.title2)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("HealthKit Integration").font(.headline)
-                    Text("Read your weight from Apple Health via HealthKit").font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button { showHealthKitInfo = true } label: {
-                    Text("Learn More").font(.caption).foregroundStyle(.blue)
-                }.buttonStyle(.plain)
-            }.padding(.vertical, 2)
-        } header: {
-            HStack {
-                Text("Apple Health (HealthKit)")
-                Spacer()
-                Image(systemName: "heart.text.square.fill").foregroundStyle(.red)
+            Button { showHealthKitInfo = true } label: {
+                Text("Learn More").font(.caption).foregroundStyle(Color.volt)
             }
-        } footer: {
-            Text("This app uses the HealthKit framework to read your body weight from the Apple Health app (read-only) to keep your weight cut inside the safe curve. This requires your explicit permission. No health data is written to HealthKit.")
-                .font(.caption2).foregroundStyle(.secondary)
+            .buttonStyle(.plain)
         }
         .padding(16)
         .background(Color.matSurface, in: RoundedRectangle(cornerRadius: 20))
@@ -210,19 +261,37 @@ struct WeightView: View {
                     Text("Answer honestly — this protects you.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    Toggle("Drinking water regularly today?", isOn: .constant(true))
-                    Toggle("No dizziness or cramps?", isOn: .constant(true))
-                    Toggle("Slept 8+ hours?", isOn: .constant(true))
+                    Toggle("Drinking water regularly today?", isOn: $hydrationChecks[0])
+                    Toggle("No dizziness or cramps?", isOn: $hydrationChecks[1])
+                    Toggle("Slept 8+ hours?", isOn: $hydrationChecks[2])
                 }
                 Section {
-                    Text("If any answer is NO: stop the cut, drink water with electrolytes, and eat a normal meal. Never use saunas, sweat suits, or restricted fluids — those are how wrestlers get hurt.")
-                        .font(.caption)
-                        .foregroundStyle(Color.matChance)
+                    if hydrationChecks.allSatisfy({ $0 }) {
+                        Label("You're cleared to keep the cut on the safe curve.", systemImage: "checkmark.seal.fill")
+                            .font(.caption)
+                            .foregroundStyle(Color.matSuccess)
+                    } else {
+                        Label("Stop the cut today. Drink water with electrolytes and eat a normal meal. Tell a parent or coach.", systemImage: "exclamationmark.octagon.fill")
+                            .font(.caption)
+                            .foregroundStyle(Color.matDanger)
+                    }
+                    Text("Never use saunas, sweat suits, or restricted fluids — those are how wrestlers get hurt.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                 }
             }
             .navigationTitle("Hydration Check")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { showHydration = false } }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { showHydration = false }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        lastHydrationCheck = .now
+                        showHydration = false
+                    }
+                }
             }
         }
         .presentationDetents([.medium])
@@ -231,7 +300,7 @@ struct WeightView: View {
     private var reportSheet: some View {
         NavigationStack {
             VStack(spacing: 16) {
-                WeeklyReportCardView(advice: latestAdvice, entries: weighIns.suffix(7), usesMetric: usesMetric)
+                WeeklyReportCardView(advice: latestAdvice, entries: Array(weighIns.suffix(7)), usesMetric: usesMetric)
                 Button("Share with Parent / Coach") {
                     shareReport()
                 }
@@ -248,7 +317,7 @@ struct WeightView: View {
     }
 
     private func shareReport() {
-        let renderer = ImageRenderer(content: WeeklyReportCardView(advice: latestAdvice, entries: weighIns.suffix(7), usesMetric: usesMetric).frame(width: 340).background(Color.matBG))
+        let renderer = ImageRenderer(content: WeeklyReportCardView(advice: latestAdvice, entries: Array(weighIns.suffix(7)), usesMetric: usesMetric).frame(width: 340).background(Color.matBG))
         renderer.scale = 2
         guard let image = renderer.uiImage else { return }
         let items = [image, "Takedown IQ weekly weight report — we coach the cut, not the crash."] as [Any]
@@ -261,16 +330,21 @@ struct WeightView: View {
     private func logWeight() {
         guard let value = Double(weightInput), value > 0 else { return }
         let entry = WeighIn()
-        entry.weightLB = usesMetric ? value / 2.20462 : value
+        entry.weightLB = usesMetric ? value * 2.20462 : value
         entry.date = .now
         modelContext.insert(entry)
         try? modelContext.save()
         weightInput = ""
         refreshAdvice()
+        ReviewPrompter.recordPositiveAction()
     }
 
     private func refreshAdvice() {
         latestAdvice = SafeCutEngine.evaluate(history: weighIns, targetLB: profile.weightClassLB)
+    }
+
+    private func classLabel(_ lb: Int) -> String {
+        usesMetric ? String(format: "%.1f kg (%d lb)", Double(lb) / 2.20462, lb) : "\(lb) lb"
     }
 
     private var unitLabel: String { usesMetric ? "kg" : "lb" }

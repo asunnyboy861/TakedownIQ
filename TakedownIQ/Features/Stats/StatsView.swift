@@ -2,6 +2,7 @@ import SwiftUI
 import SwiftData
 
 struct StatsView: View {
+    var embedded: Bool = false
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \MatchRecord.date, order: .reverse) private var matches: [MatchRecord]
     @State private var showAdd = false
@@ -15,27 +16,33 @@ struct StatsView: View {
     private var pins: Int { matches.filter { $0.won && $0.byPin }.count }
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                Color.matBG.ignoresSafeArea()
-                ScrollView(showsIndicators: false) {
-                    VStack(spacing: 14) {
-                        summaryRow
-                        badgeWall
-                        matchList
-                    }
-                    .padding(16)
-                }
-            }
-            .navigationTitle("Stats")
-            .toolbar {
-                ToolbarItem(placement: .primaryAction) {
-                    Button { showAdd = true } label: { Image(systemName: "plus") }
-                        .accessibilityLabel("Add match result")
-                }
-            }
-            .sheet(isPresented: $showAdd) { addSheet }
+        if embedded {
+            content
+        } else {
+            NavigationStack { content }
         }
+    }
+
+    private var content: some View {
+        ZStack {
+            Color.matBG.ignoresSafeArea()
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 14) {
+                    summaryRow
+                    badgeWall
+                    matchList
+                }
+                .padding(16)
+            }
+        }
+        .navigationTitle("Stats")
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button { showAdd = true } label: { Image(systemName: "plus") }
+                    .accessibilityLabel("Add match result")
+            }
+        }
+        .sheet(isPresented: $showAdd) { addSheet }
     }
 
     private var summaryRow: some View {
@@ -122,6 +129,14 @@ struct StatsView: View {
                         .foregroundStyle(.secondary)
                 }
                 .padding(.vertical, 4)
+                .contextMenu {
+                    Button(role: .destructive) {
+                        modelContext.delete(match)
+                        try? modelContext.save()
+                    } label: {
+                        Label("Delete match", systemImage: "trash")
+                    }
+                }
             }
         }
         .matCard()

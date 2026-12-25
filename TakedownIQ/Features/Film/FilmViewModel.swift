@@ -9,6 +9,10 @@ final class FilmViewModel: ObservableObject {
     @Published var memeLine = ""
     @Published var errorText: String?
     @Published var activeResult: BreakdownResult?
+    /// 真的没有购买资格时置为 true，由 UI 提供购买入口。
+    @Published var needsUpgrade = false
+    /// 已购买但服务端没认凭证：UI 必须给"恢复购买 / 联系客服"，绝不出现付款字样。
+    @Published var needsRestore = false
 
     static let memes = [
         "Watching your footwork...",
@@ -21,15 +25,24 @@ final class FilmViewModel: ObservableObject {
 
     private var memeTimer: Timer?
     private var runningTask: Task<Void, Never>?
+    private var runningResult: BreakdownResult?
 
     func processVideo(url: URL, identityContext: String, modelContext: ModelContext, profile: UserProfile, isPro: Bool, completion: @escaping (BreakdownResult?) -> Void) {
+        guard AIConsent.isGranted else {
+            errorText = AIError.consentRequired.localizedDescription
+            completion(nil)
+            return
+        }
         guard QuotaEngine.shared.canRunBreakdown(isPro: isPro) else {
-            errorText = "quota"
+            errorText = AIError.purchaseRequired.localizedDescription
+            needsUpgrade = true
             completion(nil)
             return
         }
         isProcessing = true
         errorText = nil
+        needsUpgrade = false
+        needsRestore = false
         startMemes()
         runningTask = Task {
             do {
@@ -53,13 +66,7 @@ final class FilmViewModel: ObservableObject {
                 result.status = .running
                 modelContext.insert(result)
                 try? modelContext.save()
-                activeResult = result
-
-                QuotaEngine.shared.recordBreakdownRun()
-                if let streak = try? modelContext.fetch(FetchDescriptor<StreakState>()).first {
-                    StreakEngine.touch(streak)
-                }
-                try? modelContext.save()
+                runningResult = result
 
                 let thumbnails = await Task.detached(priority: .utility) { () -> [Double: String] in
                     var map: [Double: String] = [:]
@@ -72,7 +79,18 @@ final class FilmViewModel: ObservableObject {
                 }.value
 
                 progressStage = "Coach TD is watching..."
-                let aggregate = try await GLMClient.shared.runBreakdown(frames: frames, profile: profile, identityContext: identityContext)
+                let aggregate = try await GLMClient.shared.runBreakdown(
+                    frames: frames,
+                    profile: profile,
+                    identityContext: identityContext
+                ) { [weak self] step, total in
+                    Task { @MainActor in
+                        guard let self else { return }
+                        self.progressStage = step >= total
+                            ? "Writing your match summary..."
+                            : "Coach TD is watching — \(step) of \(total)"
+                    }
+                }
 
                 for draft in aggregate.observations {
                     let obs = EventObservation()
@@ -92,24 +110,43 @@ final class FilmViewModel: ObservableObject {
                 result.topDrillIDs = aggregate.topDrills
                 result.status = .done
                 try? modelContext.save()
+                // 只有真正拿到 AI 结果才记次数 / 记 streak，失败不扣。
+                QuotaEngine.shared.recordBreakdownRun()
+                if let streak = try? modelContext.fetch(FetchDescriptor<StreakState>()).first {
+                    StreakEngine.touch(streak)
+                }
+                try? modelContext.save()
                 stopMemes()
                 isProcessing = false
+                runningResult = nil
+                activeResult = result
                 completion(result)
             } catch is CancellationError {
                 stopMemes()
                 isProcessing = false
-            } catch let error as AIError where error == .rateLimited || error == .receiptRejected {
+            } catch let error as AIError {
                 stopMemes()
                 isProcessing = false
                 errorText = error.localizedDescription
+                needsUpgrade = error.requiresPurchase
+                needsRestore = error.requiresRestore
+                markFailed(modelContext: modelContext)
                 completion(nil)
             } catch {
                 stopMemes()
                 isProcessing = false
-                errorText = "The breakdown queue hit a snag. It saved as a retry — check the Home tab in a minute."
+                errorText = "The breakdown queue hit a snag. Nothing was used — tap FILM IT to retry."
+                markFailed(modelContext: modelContext)
                 completion(nil)
             }
         }
+    }
+
+    private func markFailed(modelContext: ModelContext) {
+        guard let result = runningResult else { return }
+        result.status = .failed
+        try? modelContext.save()
+        runningResult = nil
     }
 
     func cancel() {

@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct LibraryView: View {
+    var embedded: Bool = false
     @State private var query = ""
     @State private var filter: String?
 
@@ -13,46 +14,52 @@ struct LibraryView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                Color.matBG.ignoresSafeArea()
-                VStack(spacing: 12) {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            filterChip(nil, label: "All")
-                            filterChip("neutral", label: "Neutral")
-                            filterChip("top", label: "Top")
-                            filterChip("bottom", label: "Bottom")
-                            filterChip("conditioning", label: "Conditioning")
-                        }
-                        .padding(.horizontal, 16)
-                    }
-                    List {
-                        ForEach(filtered) { technique in
-                            NavigationLink {
-                                TechniqueDetailView(technique: technique)
-                            } label: {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(technique.title)
-                                        .font(.headline)
-                                    Text("\(technique.position) · \(technique.summary)")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(2)
-                                }
-                            }
-                            .listRowBackground(Color.matSurface)
-                            .listRowSeparatorTint(Color.white.opacity(0.08))
-                        }
-                    }
-                    .listStyle(.plain)
-                    .scrollContentBackground(.hidden)
-                    .searchable(text: $query, prompt: "Search techniques")
-                }
-                .padding(.top, 8)
-            }
-            .navigationTitle("Library")
+        if embedded {
+            content
+        } else {
+            NavigationStack { content }
         }
+    }
+
+    private var content: some View {
+        ZStack {
+            Color.matBG.ignoresSafeArea()
+            VStack(spacing: 12) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        filterChip(nil, label: "All")
+                        filterChip("neutral", label: "Neutral")
+                        filterChip("top", label: "Top")
+                        filterChip("bottom", label: "Bottom")
+                        filterChip("conditioning", label: "Conditioning")
+                    }
+                    .padding(.horizontal, 16)
+                }
+                List {
+                    ForEach(filtered) { technique in
+                        NavigationLink {
+                            TechniqueDetailView(technique: technique)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(technique.title)
+                                    .font(.headline)
+                                Text("\(technique.position) · \(technique.summary)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                            }
+                        }
+                        .listRowBackground(Color.matSurface)
+                        .listRowSeparatorTint(Color.white.opacity(0.08))
+                    }
+                }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .searchable(text: $query, prompt: "Search techniques")
+            }
+            .padding(.top, 8)
+        }
+        .navigationTitle("Library")
     }
 
     private func filterChip(_ value: String?, label: String) -> some View {

@@ -7,23 +7,15 @@ struct BreakdownResultView: View {
     let result: BreakdownResult
     @State private var seekTarget: Double?
     @State private var showDrillAdded = false
-
-    private var player: AVPlayer {
-        if let path = result.videoLocalPath {
-            let dir = FileManager.default.temporaryDirectory
-            let url = dir.appendingPathComponent(path)
-            if FileManager.default.fileExists(atPath: url.path) {
-                return AVPlayer(url: url)
-            }
-        }
-        return AVPlayer()
-    }
+    @State private var showPaywall = false
+    @State private var player: AVPlayer?
+    @StateObject private var purchaseManager = PurchaseManager.shared
 
     var body: some View {
         ZStack {
             Color.matBG.ignoresSafeArea()
             VStack(spacing: 0) {
-                if !player.currentItemNil {
+                if let player, player.currentItem != nil {
                     VideoPlayerContainer(player: player, seekTo: $seekTarget)
                         .frame(height: 240)
                         .clipShape(RoundedRectangle(cornerRadius: 20))
@@ -40,6 +32,9 @@ struct BreakdownResultView: View {
                         }
                         if result.sortedEvents.isEmpty {
                             emptyCard
+                        }
+                        if !purchaseManager.isPro {
+                            upgradeCard
                         }
                     }
                     .padding(16)
@@ -60,13 +55,39 @@ struct BreakdownResultView: View {
             }
         }
         .animation(.spring(duration: 0.35), value: showDrillAdded)
+        .onAppear {
+            if player == nil {
+                player = makePlayer()
+            }
+        }
+        .onDisappear { player?.pause() }
+        .sheet(isPresented: $showPaywall) { PaywallView() }
+    }
+
+    private func makePlayer() -> AVPlayer? {
+        guard let path = result.videoLocalPath else { return nil }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(path)
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        return AVPlayer(url: url)
     }
 
     private var summaryCard: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("COACH TD'S TAKE")
-                .font(.caption.bold())
-                .foregroundStyle(Color.volt)
+            HStack {
+                Text(result.status == .failed ? "BREAKDOWN INTERRUPTED" : "COACH TD'S TAKE")
+                    .font(.caption.bold())
+                    .foregroundStyle(result.status == .failed ? Color.matChance : Color.volt)
+                Spacer()
+                if !result.sortedEvents.isEmpty {
+                    Button {
+                        share()
+                    } label: {
+                        Image(systemName: "square.and.arrow.up")
+                            .foregroundStyle(Color.volt)
+                    }
+                    .accessibilityLabel("Share this breakdown")
+                }
+            }
             Text(result.summary.isEmpty ? "Analyzing..." : result.summary)
                 .font(.body)
         }
@@ -74,14 +95,50 @@ struct BreakdownResultView: View {
         .matCard()
     }
 
+    private var upgradeCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("KEEP GOING")
+                .font(.caption.bold())
+                .foregroundStyle(Color.volt)
+            Text("Pro keeps the breakdowns coming all season: unlimited AI film study, full Safe Cut and unlimited Coach TD chat.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Button {
+                showPaywall = true
+            } label: {
+                Text("SEE PLANS")
+                    .font(.caption.bold())
+                    .foregroundStyle(Color.volt)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .matCard()
+    }
+
+    private func share() {
+        let card = BreakdownShareCard(result: result)
+        let renderer = ImageRenderer(content: card.frame(width: 340).background(Color.matBG))
+        renderer.scale = 2
+        guard let image = renderer.uiImage else { return }
+        let activityVC = UIActivityViewController(
+            activityItems: [image, "Takedown IQ — my AI film breakdown."],
+            applicationActivities: nil
+        )
+        UIApplication.shared.connectedScenes
+            .compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController }
+            .first?.present(activityVC, animated: true)
+    }
+
     private var emptyCard: some View {
         VStack(spacing: 8) {
-            Image(systemName: "eye.trianglebadge.exclamationmark")
+            Image(systemName: result.status == .failed ? "wifi.exclamationmark" : "eye.trianglebadge.exclamationmark")
                 .font(.largeTitle)
                 .foregroundStyle(.secondary)
-            Text("Even the ref needs a break.")
+            Text(result.status == .failed ? "This one didn't finish." : "Even the ref needs a break.")
                 .font(.headline)
-            Text("No clear technique moments found in this film. Try a tighter angle at hip height next time.")
+            Text(result.status == .failed
+                 ? "The cloud call dropped before the breakdown finished. Nothing was used — film it again from the Film Room."
+                 : "No clear technique moments found in this film. Try a tighter angle at hip height next time.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -125,6 +182,51 @@ struct BreakdownResultView: View {
 
 private extension AVPlayer {
     var currentItemNil: Bool { currentItem == nil }
+}
+
+struct BreakdownShareCard: View {
+    let result: BreakdownResult
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Image(systemName: "bolt.shield.fill")
+                    .foregroundStyle(Color.volt)
+                Text("TAKEDOWN IQ")
+                    .font(.caption.bold())
+                    .foregroundStyle(Color.volt)
+                Spacer()
+                Text("AI FILM BREAKDOWN")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            Text(result.summary.isEmpty ? "Film breakdown" : result.summary)
+                .font(.headline)
+                .lineLimit(5)
+            ForEach(result.sortedEvents.prefix(3)) { event in
+                HStack(spacing: 8) {
+                    KindBadge(kind: event.kind)
+                    Text(shareTime(event.t))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    Text(event.title)
+                        .font(.caption)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+            }
+            Text("Film it. Fix it. Win.")
+                .font(.caption2.italic())
+                .foregroundStyle(.secondary)
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.matSurface, in: RoundedRectangle(cornerRadius: 20))
+    }
+
+    private func shareTime(_ t: Double) -> String {
+        String(format: "%d:%02d", Int(t) / 60, Int(t) % 60)
+    }
 }
 
 struct EventCard: View {

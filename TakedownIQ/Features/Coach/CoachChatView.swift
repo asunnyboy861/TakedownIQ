@@ -83,6 +83,11 @@ struct CoachChatView: View {
             Text("\"My bottom game keeps getting broken down — what do I drill?\"")
                 .font(.caption.italic())
                 .foregroundStyle(.secondary)
+            Text("Coach Chat is handled on this device by Apple Intelligence or the built-in technique library. Nothing you type here is sent to Zhipu AI.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.top, 4)
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 40)
